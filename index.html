@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unicorn Studio — WebGL Effect</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <div class="loading">Initialising WebGL effect…</div>
+
+  <div class="overlay" aria-hidden="true">
+    <h1>Welcome to the editor!</h1>
+    <p>Try adding a custom Bind to &ldquo;3D Shape&rdquo;</p>
+    <p>Click Export to see and test options</p>
+    <p>Duplicate this scene to apply to variations</p>
+  </div>
+
+  <div class="badge" aria-hidden="true">
+    <span class="dot"></span>
+    <span>First Project (Remix)</span>
+  </div>
+
+  <pre id="debug" class="debug" hidden></pre>
+
+  <script>
+    // Hide the debug error panel after a clean start.
+    setTimeout(() => {
+      const d = document.getElementById('debug');
+      if (d && !d.textContent) d.hidden = true;
+    }, 1500);
+  </script>
+
+  <script type="module">
+    // Surface any error on the page so we can see it without DevTools.
+    function showError(msg) {
+      const el = document.getElementById('debug');
+      if (!el) return;
+      el.hidden = false;
+      el.textContent = String(msg);
+    }
+    window.addEventListener('error', (e) => showError('error: ' + (e.error?.stack || e.message)));
+    window.addEventListener('unhandledrejection', (e) => showError('reject: ' + (e.reason?.stack || e.reason)));
+
+    const THREE_URLS = [
+      'https://esm.sh/three@0.160.0',
+      'https://unpkg.com/three@0.160.0/build/three.module.js',
+      'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js'
+    ];
+    let __three = null;
+    for (const u of THREE_URLS) {
+      try { __three = await import(u); break; } catch (e) { /* try next */ }
+    }
+    if (!__three) {
+      showError('Failed to load three.js from ' + THREE_URLS.join(', '));
+      throw new Error('three load failed');
+    }
+    const THREE = __three;
+
+    async function loadAddon(spec) {
+      const urls = [
+        'https://esm.sh/three@0.160.0/examples/jsm/' + spec,
+        'https://unpkg.com/three@0.160.0/examples/jsm/' + spec,
+        'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/' + spec
+      ];
+      let lastErr = null;
+      for (const u of urls) {
+        try { return await import(u); } catch (e) { lastErr = e; }
+      }
+      throw lastErr || new Error('addon load failed: ' + spec);
+    }
+
+    let FontLoader, TextGeometry, EffectComposer, RenderPass, UnrealBloomPass, OutputPass;
+    try {
+      FontLoader = (await loadAddon('loaders/FontLoader.js')).FontLoader;
+      TextGeometry = (await loadAddon('geometries/TextGeometry.js')).TextGeometry;
+      EffectComposer = (await loadAddon('postprocessing/EffectComposer.js')).EffectComposer;
+      RenderPass = (await loadAddon('postprocessing/RenderPass.js')).RenderPass;
+      UnrealBloomPass = (await loadAddon('postprocessing/UnrealBloomPass.js')).UnrealBloomPass;
+      OutputPass = (await loadAddon('postprocessing/OutputPass.js')).OutputPass;
+    } catch (e) {
+      showError('addon load failed: ' + (e.stack || e.message || e));
+      throw e;
+    }
+
+    // Hide the loading splash
+    document.querySelector('.loading')?.classList.add('hidden');
+
+    // --- Begin the rest of the scene as a self-contained init ---
+    const { FontLoader: FL, TextGeometry: TG, EffectComposer: EC, RenderPass: RP, UnrealBloomPass: UBP, OutputPass: OP, ...THREE_REST } = {
+      FontLoader, TextGeometry, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, ...THREE
+    };
+
+    const canvas = document.getElementById('scene');
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance'
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.7;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x02040a);
+    scene.fog = new THREE.FogExp2(0x02040a, 0.05);
+
+    const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 0.05, 14);
+    camera.lookAt(0, -0.15, 0);
+
+    scene.add(new THREE.AmbientLight(0x223355, 0.25));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    keyLight.position.set(3.5, 4.5, 5);
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0x6a92ff, 1.0);
+    rimLight.position.set(-4, -1.5, -3);
+    scene.add(rimLight);
+    const accentLight = new THREE.PointLight(0x88aaff, 1.2, 16, 1.5);
+    accentLight.position.set(-1.5, -0.5, 2.5);
+    scene.add(accentLight);
+    const accentLight2 = new THREE.PointLight(0xaaccff, 0.8, 14, 1.5);
+    accentLight2.position.set(2, 1.2, 1.5);
+    scene.add(accentLight2);
+
+    // Procedural environment for the chrome reflection
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x050912);
+    const envGeo = new THREE.SphereGeometry(50, 24, 16);
+    const envMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        varying vec3 vWorldPos;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        void main() {
+          vec3 dir = normalize(vWorldPos);
+          float h = dir.y * 0.5 + 0.5;
+          vec3 sky = mix(vec3(0.005, 0.008, 0.02), vec3(0.02, 0.04, 0.10), h);
+          float t = uTime * 0.05;
+          float s1 = smoothstep(0.55, 1.0, hash(floor(dir.xz * 4.0 + t)));
+          float s2 = smoothstep(0.7, 1.0, hash(floor(dir.xy * 6.0 - t)));
+          sky += vec3(0.25, 0.45, 1.0) * s1 * 0.8;
+          sky += vec3(0.5, 0.6, 1.0) * s2 * 0.6;
+          gl_FragColor = vec4(sky, 1.0);
+        }
+      `
+    });
+    envScene.add(new THREE.Mesh(envGeo, envMat));
+    const envTarget = pmrem.fromScene(envScene, 0.04);
+    scene.environment = envTarget.texture;
+
+    let textMesh = null;
+    const textGroup = new THREE.Group();
+    scene.add(textGroup);
+
+    const FONT_URLS = [
+      'https://unpkg.com/three@0.160.0/examples/fonts/droid/droid_serif_bold.typeface.json',
+      'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/fonts/droid/droid_serif_bold.typeface.json',
+      'https://threejs.org/examples/fonts/droid/droid_serif_bold.typeface.json',
+      'https://unpkg.com/three@0.160.0/examples/fonts/helvetiker_regular.typeface.json',
+      'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/fonts/helvetiker_regular.typeface.json',
+      'https://threejs.org/examples/fonts/helvetiker_regular.typeface.json'
+    ];
+    function loadFont() {
+      return new Promise((resolve, reject) => {
+        const loader = new FontLoader();
+        let i = 0;
+        function tryNext() {
+          if (i >= FONT_URLS.length) { reject(new Error('All font sources failed')); return; }
+          loader.load(FONT_URLS[i], (font) => resolve(font), undefined, () => { i += 1; tryNext(); });
+        }
+        tryNext();
+      });
+    }
+
+    loadFont()
+      .then((font) => {
+        const geo = new TextGeometry('Unicorn', {
+          font,
+          size: 1.35,
+          height: 0.55,
+          curveSegments: 20,
+          bevelEnabled: true,
+          bevelThickness: 0.04,
+          bevelSize: 0.035,
+          bevelOffset: 0,
+          bevelSegments: 6
+        });
+        geo.computeBoundingBox();
+        geo.computeVertexNormals();
+        const bb = geo.boundingBox;
+        geo.translate(-(bb.max.x + bb.min.x) / 2, -(bb.max.y + bb.min.y) / 2, -(bb.max.z + bb.min.z) / 2);
+
+        // Translucent glass — see the bokeh through it
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: 0xb8cfff,
+          metalness: 0.35,
+          roughness: 0.05,
+          transmission: 0.78,
+          thickness: 0.6,
+          ior: 1.45,
+          attenuationColor: new THREE.Color(0x88a8ff),
+          attenuationDistance: 4.0,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.04,
+          envMapIntensity: 1.6,
+          reflectivity: 0.6,
+          transparent: true,
+          opacity: 0.78,
+          side: THREE.DoubleSide
+        });
+        textMesh = new THREE.Mesh(geo, mat);
+        textGroup.add(textMesh);
+
+        // Subtle rim glow shell — adds the inner edge bright line
+        const rimMat = new THREE.MeshBasicMaterial({
+          color: 0x6e8eff,
+          transparent: true,
+          opacity: 0.18,
+          side: THREE.BackSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+        const rim = new THREE.Mesh(geo, rimMat);
+        rim.scale.setScalar(1.012);
+        textGroup.add(rim);
+      })
+      .catch((err) => {
+        showError('font load failed: ' + (err.stack || err.message || err));
+      });
+
+    // --- Bokeh particles ---
+    function makePoints(count, opts) {
+      const geo = new THREE.BufferGeometry();
+      const pos = new Float32Array(count * 3);
+      const size = new Float32Array(count);
+      const seed = new Float32Array(count);
+      const col = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        pos[i*3+0] = (Math.random() - 0.5) * (opts.spreadX || 16);
+        pos[i*3+1] = (Math.random() - 0.5) * (opts.spreadY || 8);
+        pos[i*3+2] = (opts.zMin || -1) - Math.random() * (opts.zRange || 5);
+        size[i] = opts.sizeMin + Math.random() * (opts.sizeMax - opts.sizeMin);
+        seed[i] = Math.random();
+        if (opts.color) { col[i*3]=opts.color[0]; col[i*3+1]=opts.color[1]; col[i*3+2]=opts.color[2]; }
+        else { const t = Math.random(); col[i*3+0]=0.65+t*0.35; col[i*3+1]=0.75+t*0.25; col[i*3+2]=1.0; }
+      }
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+      geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+      geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+      return geo;
+    }
+
+    function softCircleFrag(useColor = true) {
+      return `
+        ${useColor ? 'varying float vSeed; varying vec3 vColor;' : 'varying float vSeed;'}
+        uniform float uTime;
+        void main() {
+          vec2 uv = gl_PointCoord - 0.5;
+          float d = length(uv);
+          if (d > 0.5) discard;
+          float core = smoothstep(0.5, 0.0, d);
+          float glow = pow(core, 1.6);
+          float hot  = pow(core, 6.0);
+          float twinkle = 0.55 + 0.45 * sin(uTime * 1.6 + vSeed * 6.28);
+          ${useColor
+            ? 'vec3 col = vColor * (glow * 0.35 + hot * 0.7) * twinkle; float alpha = (glow * 0.25 + hot * 0.18) * twinkle;'
+            : 'vec3 col = vec3(0.7, 0.85, 1.2) * (glow * 0.35 + hot * 0.7) * twinkle; float alpha = (glow * 0.25 + hot * 0.18) * twinkle;'}
+          gl_FragColor = vec4(col, alpha);
+        }
+      `;
+    }
+
+    function bokehVertex(drift = true) {
+      return `
+        attribute float aSize;
+        attribute float aSeed;
+        attribute vec3 aColor;
+        varying float vSeed;
+        varying vec3 vColor;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        void main() {
+          vSeed = aSeed;
+          vColor = aColor;
+          vec3 pos = position;
+          ${drift ? 'pos.x += sin(uTime * 0.18 + aSeed * 6.28) * 0.35; pos.y += cos(uTime * 0.13 + aSeed * 6.28) * 0.22;' : ''}
+          vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+          gl_PointSize = aSize * 300.0 * uPixelRatio / max(0.0001, -mvPosition.z);
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `;
+    }
+
+    const bokehGeo = makePoints(40, { spreadX: 16, spreadY: 8, zMin: -1, zRange: 6, sizeMin: 0.3, sizeMax: 0.9 });
+    const bokehMaterial = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 }, uPixelRatio: { value: renderer.getPixelRatio() } },
+      vertexShader: bokehVertex(true),
+      fragmentShader: softCircleFrag(true),
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const bokehPoints = new THREE.Points(bokehGeo, bokehMaterial);
+    scene.add(bokehPoints);
+
+    // --- Horizontal streak particles (flowing, looping) ---
+    const streakGeo = new THREE.BufferGeometry();
+    {
+      const N = 130;
+      const pos = new Float32Array(N * 3);
+      const size = new Float32Array(N);
+      const seed = new Float32Array(N);
+      const speed = new Float32Array(N);
+      const col = new Float32Array(N * 3);
+      for (let i = 0; i < N; i++) {
+        pos[i*3+0] = (Math.random() - 0.5) * 20;
+        pos[i*3+1] = (Math.random() - 0.5) * 8;
+        pos[i*3+2] = -1.5 - Math.random() * 5;
+        size[i] = 0.8 + Math.random() * 1.7;
+        seed[i] = Math.random();
+        // Some streaks go right-to-left, some left-to-right
+        speed[i] = (0.8 + Math.random() * 2.4) * (Math.random() < 0.5 ? 1 : -1);
+        const t = Math.random();
+        col[i*3+0] = 0.6 + t * 0.4;
+        col[i*3+1] = 0.75 + t * 0.25;
+        col[i*3+2] = 1.0;
+      }
+      streakGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      streakGeo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+      streakGeo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+      streakGeo.setAttribute('aSpeed', new THREE.BufferAttribute(speed, 1));
+      streakGeo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+    }
+    const streakMaterial = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 }, uPixelRatio: { value: renderer.getPixelRatio() } },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aSeed;
+        attribute float aSpeed;
+        attribute vec3 aColor;
+        varying float vSeed;
+        varying vec3 vColor;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        void main() {
+          vSeed = aSeed;
+          vColor = aColor;
+          vec3 pos = position;
+          float xFlow = pos.x + uTime * aSpeed;
+          pos.x = mod(xFlow + 10.0, 20.0) - 10.0;
+          pos.y += sin(uTime * 0.4 + aSeed * 6.28) * 0.08;
+          vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+          gl_PointSize = aSize * 360.0 * uPixelRatio / max(0.0001, -mvPosition.z);
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        varying float vSeed;
+        varying vec3 vColor;
+        uniform float uTime;
+        void main() {
+          vec2 uv = gl_PointCoord - 0.5;
+          // Very flat — long horizontal streak
+          uv.y *= 6.0;
+          float d = length(uv);
+          if (d > 0.5) discard;
+          float core = smoothstep(0.5, 0.0, d);
+          float pulse = 0.55 + 0.45 * sin(uTime * 1.0 + vSeed * 6.28);
+          vec3 col = vColor * (core * 0.7 + pow(core, 4.0) * 1.5) * pulse;
+          gl_FragColor = vec4(col, core * 0.55 * pulse);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const streakPoints = new THREE.Points(streakGeo, streakMaterial);
+    scene.add(streakPoints);
+
+    // --- Sparkles (sharp pinpricks) ---
+    const sparkleGeo = new THREE.BufferGeometry();
+    {
+      const N = 30;
+      const pos = new Float32Array(N * 3);
+      const seed = new Float32Array(N);
+      for (let i = 0; i < N; i++) {
+        pos[i*3+0] = (Math.random() - 0.5) * 14;
+        pos[i*3+1] = (Math.random() - 0.5) * 7;
+        pos[i*3+2] = -0.5 - Math.random() * 5;
+        seed[i] = Math.random();
+      }
+      sparkleGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      sparkleGeo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+    }
+    const sparkleMaterial = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 }, uPixelRatio: { value: renderer.getPixelRatio() } },
+      vertexShader: `
+        attribute float aSeed;
+        varying float vSeed;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        void main() {
+          vSeed = aSeed;
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          float pulse = pow(0.5 + 0.5 * sin(uTime * 2.4 + aSeed * 6.28), 3.0);
+          gl_PointSize = (1.2 + pulse * 3.5) * 140.0 * uPixelRatio / max(0.0001, -mvPosition.z);
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        varying float vSeed;
+        void main() {
+          vec2 uv = gl_PointCoord - 0.5;
+          float d = length(uv);
+          if (d > 0.5) discard;
+          float core = smoothstep(0.5, 0.0, d);
+          float spike = pow(core, 12.0);
+          vec3 col = mix(vec3(0.7, 0.85, 1.0), vec3(1.0), spike) * (core * 0.5 + spike * 1.5);
+          gl_FragColor = vec4(col, core);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const sparklePoints = new THREE.Points(sparkleGeo, sparkleMaterial);
+    scene.add(sparklePoints);
+
+    // --- Background gradient sphere ---
+    const bgGeo = new THREE.SphereGeometry(40, 24, 16);
+    const bgMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        varying vec3 vWorldPos;
+        void main() {
+          vec3 dir = normalize(vWorldPos);
+          float h = dir.y * 0.5 + 0.5;
+          // Very dark navy top to slightly less dark bottom
+          vec3 col = mix(vec3(0.001, 0.002, 0.006), vec3(0.005, 0.012, 0.04), h);
+          // Faint horizon band
+          col += vec3(0.012, 0.022, 0.06) * pow(1.0 - abs(dir.y), 8.0);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    const bgMesh = new THREE.Mesh(bgGeo, bgMat);
+    scene.add(bgMesh);
+
+    // --- Post-processing ---
+    const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    composer.setSize(window.innerWidth, window.innerHeight);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloom = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.55, 0.55, 0.35
+    );
+    composer.addPass(bloom);
+    composer.addPass(new OutputPass());
+
+    function onResize() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      composer.setSize(w, h);
+      bloom.setSize(w, h);
+      bokehMaterial.uniforms.uPixelRatio.value = renderer.getPixelRatio();
+      streakMaterial.uniforms.uPixelRatio.value = renderer.getPixelRatio();
+      sparkleMaterial.uniforms.uPixelRatio.value = renderer.getPixelRatio();
+    }
+    window.addEventListener('resize', onResize);
+
+    const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
+    window.addEventListener('pointermove', (e) => {
+      pointer.tx = (e.clientX / window.innerWidth - 0.5) * 2;
+      pointer.ty = (e.clientY / window.innerHeight - 0.5) * 2;
+    });
+
+    const clock = new THREE.Clock();
+    function tick() {
+      const t = clock.getElapsedTime();
+
+      // Tighter follow (was 0.04) — feels like the text is being dragged
+      pointer.x += (pointer.tx - pointer.x) * 0.12;
+      pointer.y += (pointer.ty - pointer.y) * 0.12;
+
+      // Camera parallax — strong horizontal, mild vertical
+      camera.position.x = pointer.x * 0.85;
+      camera.position.y = 0.1 - pointer.y * 0.45;
+      camera.lookAt(pointer.x * 0.15, -0.3, 0);
+
+      if (textMesh) {
+        // Mouse-driven rotation (the "dragged" feel) + slow auto sway
+        textGroup.rotation.y = -pointer.x * 0.42
+          + Math.sin(t * 0.30) * 0.10
+          + Math.sin(t * 0.13) * 0.05;
+        textGroup.rotation.x = pointer.y * 0.18
+          + Math.cos(t * 0.24) * 0.06;
+        // Text drifts a bit too (parallax on top of the camera)
+        textGroup.position.x = pointer.x * 0.45;
+        textGroup.position.y = -0.3 + pointer.y * -0.18
+          + Math.sin(t * 0.5) * 0.04;
+      }
+
+      bokehMaterial.uniforms.uTime.value = t;
+      streakMaterial.uniforms.uTime.value = t;
+      sparkleMaterial.uniforms.uTime.value = t;
+      envMat.uniforms.uTime.value = t;
+      bgMat.uniforms.uTime.value = t;
+
+      composer.render();
+      requestAnimationFrame(tick);
+    }
+    tick();
+
+    // Tell the splash it can hide
+    document.querySelector('.loading')?.classList.add('hidden');
+  </script>
+</body>
+</html>
